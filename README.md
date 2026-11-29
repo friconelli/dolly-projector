@@ -14,6 +14,12 @@ App Mac di regia di proiezione per il cinema: mpv a schermo intero (senza contro
 - **Selezione multipla**: clic seleziona, ⌘+clic (Ctrl su Windows) aggiunge o toglie, Maiusc+clic seleziona un intervallo, ⌘A (Ctrl+A) tutto, Esc deseleziona. Sulla selezione: Canc toglie gli elementi (con conferma), il menu del clic destro li sposta su/giù, trascinare la maniglia di un elemento selezionato sposta tutto il blocco, e le impostazioni di uno dei selezionati (icona a destra) valgono per tutti.
 - Motore: azioni `removemany` (`indices`) e `reordermany` (`from`, `to`, `after`); test `-k multi,nofolder`.
 
+## Formati
+- **Video:** mp4, avi, mkv, mov (e i DCP, sotto).
+- **Immagini** (Aggiungi → *Immagini…* o trascinandole): jpg, png, gif (animate), bmp, tiff, heic/heif, webp, avif, jp2, psd, tga, svg e RAW (dng, cr2, cr3, nef, arw, raf, orf, rw2). Le decodifica macOS (`Images.swift`) in un PNG sRGB su fondo nero, max 4096 punti, in cache in `~/Library/Application Support/Dolly/img-cache`; le GIF vanno a mpv così come sono. Durata predefinita 10 s; con **0** restano finché non si va avanti.
+- La libreria della cartella dei film mostra solo i video; una cartella senza video, aggiunta alla scaletta, dà le sue immagini.
+- Collaudo: `./test_dolly.py MEDIA -k immagini` (servono ffmpeg e sips).
+
 ## DCP (cinema digitale)
 Dolly proietta i **DCP non cifrati**: Aggiungi → *DCP (cartella)…* (o trascina la cartella del pacchetto nella scaletta; si può anche aggiungere un singolo file CPL, o mettere i DCP come sottocartelle della cartella dei film: compaiono nella libreria). Un pacchetto con più versioni (più CPL) dà un elemento per versione.
 - Dal CPL si costruisce per mpv una lista di montaggio (EDL) con un flusso video (JPEG 2000, spazio colore XYZ, che mpv converte da solo) e uno audio (PCM 24 bit, 5.1) che attraversano tutti i reel senza interruzioni; seek, riprendi, ripeti e intervalli funzionano come per un film normale.

@@ -68,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func folder() -> String? { defaults.string(forKey: "folder").flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil } }
     @discardableResult func chooseFolder() -> Bool {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false
-        p.message = tr("Scegli la cartella che contiene i film (mp4, avi, mkv)"); p.prompt = tr("Scegli")
+        p.message = tr("Scegli la cartella che contiene i film (mp4, avi, mkv, mov)"); p.prompt = tr("Scegli")
         if let f = folder() { p.directoryURL = URL(fileURLWithPath: f) }
         guard p.runModal() == .OK, let u = p.url else { return false }
         defaults.set(u.path, forKey: "folder"); return true

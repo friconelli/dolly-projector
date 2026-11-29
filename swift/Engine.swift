@@ -155,7 +155,8 @@ final class Engine: ObservableObject {
         mpv.kill()
         do { try mpv.start() } catch { log("mpv non riparte:", error); return }
         fails = 0; applyPrefs()
-        if mode == "playing" { load(idx, start: max(0, pos - 1)) } else if mode == "wait" { shown = 0 }
+        if mode == "playing" { load(idx, start: max(0, pos - 1)) }
+        else if mode == "wait" { shown = 0; if items.indices.contains(idx) { if showingImage { try? showImage(items[idx]) } else { startBg(items[idx]) } } }
     }
     private func pre(_ i: Int) -> Double { items[i].pre ?? defpre }
     private func post(_ i: Int) -> Double { items[i].post ?? defpost }
@@ -170,6 +171,10 @@ final class Engine: ObservableObject {
         }
         if !FileManager.default.fileExists(atPath: it.path) {
             err = trf("file mancante: %@", it.title); log(err!); advance(i); return
+        }
+        if it.kind == "immagine" {
+            do { try showImage(it) } catch { err = "\(error)"; log(err!); advance(i); return }
+            mode = "wait"; idx = i; sel = i; loadedAt = nowT(); until = loadedAt + (it.secs > 0 ? it.secs : 1e9); shown = 0; err = nil; resume = nil; return
         }
         // lingue e livello di questo film (le opzioni valgono per il file che sta per essere aperto)
         let sm = subMode(it)
@@ -199,9 +204,18 @@ final class Engine: ObservableObject {
     /// Schermo dell'intervallo: lo sfondo scelto in loop (opzioni valide solo per quel file), altrimenti nero.
     private func startBg(_ it: Item) {
         guard !it.bg.isEmpty, FileManager.default.fileExists(atPath: it.bg) else { _ = try? mpv.ipc([["stop"]]); return }
+        let file = isImagePath(it.bg) ? (try? Images.prepare(it.bg, cacheDir: home + "/img-cache")) ?? it.bg : it.bg
         let opts = "loop-file=inf,image-display-duration=inf,mute=\(it.bgaudio ? "no" : "yes"),pause=no,aid=\(it.bgaudio ? "auto" : "no"),sid=no"
-        do { try mpv.ipc([["set_property", "loop-file", "no"], ["loadfile", it.bg, "replace", -1, opts], ["set_property", "pause", false]]) } catch { log("sfondo:", error); _ = try? mpv.ipc([["stop"]]) }
+        do { try mpv.ipc([["set_property", "loop-file", "no"], ["loadfile", file, "replace", -1, opts], ["set_property", "pause", false]]) } catch { log("sfondo:", error); _ = try? mpv.ipc([["stop"]]) }
     }
+    /// Immagine della scaletta sullo schermo della sala: resta ferma finché la regia non passa oltre.
+    private func showImage(_ it: Item) throws {
+        let file = try Images.prepare(it.path, cacheDir: home + "/img-cache")
+        let loop = file.lowercased().hasSuffix(".gif") ? "inf" : "no"   // le GIF animate ricominciano
+        try mpv.ipc([["set_property", "loop-file", "no"], ["loadfile", file, "replace", -1, "loop-file=\(loop),image-display-duration=inf,aid=no,sid=no,vid=auto,pause=no"], ["set_property", "pause", false]])
+    }
+    /// L'elemento in attesa sullo schermo è un'immagine della scaletta.
+    private var showingImage: Bool { mode == "wait" && !splitting && items.indices.contains(idx) && items[idx].kind == "immagine" }
     /// Fine dell'intervallo a metà film: il film riparte dal punto in cui si era fermato.
     private func endSplit() { _ = try? mpv.ipc([["show-text", "", 1]]); load(idx, start: items[idx].split) }
     private func gap(_ i: Int, _ secs: Double, _ lab: String) {
@@ -212,6 +226,7 @@ final class Engine: ObservableObject {
     private func stopAll() { _ = try? mpv.ipc([["stop"]]); mode = "idle"; resume = nil; save() }
     /// L'elemento i è finito (o saltato): passa al successivo con il nero tra i due.
     private func advance(_ i: Int) {
+        if showingImage { _ = try? mpv.ipc([["stop"]]) }   // l'immagine non deve restare sullo schermo se la sequenza si ferma qui
         var n = i + 1
         if n >= items.count {
             if !(loop && auto && !items.isEmpty) { mode = "idle"; resume = nil; sel = max(0, min(i, items.count - 1)); save(); return }
@@ -233,6 +248,7 @@ final class Engine: ObservableObject {
         if mode == "gap" && now >= until { load(next) }
         else if mode == "wait" {
             let left = until - now
+            if showingImage && now - loadedAt > 2 && now - loadedAt < 3, asBool((try? mpv.get(["idle-active"]))?["idle-active"]) == true { err = trf("%@: non riproducibile, passo oltre", items[idx].title); advance(idx); return }
             if left <= 0 { if splitting { endSplit(); return }; if items[idx].kind == "pausa" { _ = try? mpv.ipc([["show-text", "", 1]]) }; advance(idx); return }
             if Int(left) != shown && (items[idx].kind == "pausa" || splitting) {   // una volta al secondo: testo + tempo che manca, sullo schermo della sala
                 shown = Int(left); let txt = items[idx].kind == "pausa" || !items[idx].text.isEmpty ? items[idx].text : tr("Intervallo")
@@ -394,7 +410,7 @@ final class Engine: ObservableObject {
             .map { $0.hasPrefix("/") ? $0 : baseDir + "/" + $0 }
         if mode != "idle" { stopAll() }
         name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension; idx = -1; sel = 0
-        items = paths.flatMap { videosIn($0) }.map { Item(path: $0) }
+        items = paths.flatMap { videosIn($0, images: true) }.map { Item.file($0) }
     }
     private func loadList(_ n: String) throws {
         guard let d = (try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: plPath(n))))) as? [String: Any] else { throw DollyError(tr("scaletta non trovata")) }
@@ -443,7 +459,7 @@ final class Engine: ObservableObject {
             if let v = asBool(d["loop"]) { loop = v }
             if let v = asString(d["defsub"]), ["file", "none", "forced", "full"].contains(v) { defsub = v; if mode == "playing" { langPending = true; langTries = 0 } }   // vale subito sul film in corso
         case "add":   // "at": posizione di inserimento (trascinamento dal Finder tra due righe); senza, in fondo
-            let new = (d["paths"] as? [String] ?? []).flatMap { videosIn(($0 as NSString).expandingTildeInPath) }.map { Item(path: $0) }
+            let new = (d["paths"] as? [String] ?? []).flatMap { videosIn(($0 as NSString).expandingTildeInPath, images: true) }.map { Item.file($0) }
             if let at = asInt(d["at"]), (0...items.count).contains(at), !new.isEmpty {
                 items.insert(contentsOf: new, at: at)
                 func shift(_ k: Int) -> Int { k >= at ? k + new.count : k }   // chi sta dopo il punto di inserimento scala in avanti
@@ -473,7 +489,7 @@ final class Engine: ObservableObject {
             if d.keys.contains("pre") { items[i].pre = try optNum(d["pre"]) }
             if d.keys.contains("post") { items[i].post = try optNum(d["post"]) }
             if d.keys.contains("vol") { items[i].vol = try optNum(d["vol"]) }
-            if let v = asDouble(d["secs"]) { items[i].secs = max(items[i].kind == "nero" ? 0.5 : 1, v) }
+            if let v = asDouble(d["secs"]) { items[i].secs = max(items[i].kind == "nero" ? 0.5 : items[i].kind == "immagine" ? 0 : 1, v) }
             if let v = asString(d["bg"]) { items[i].bg = v }
             if let v = asBool(d["bgaudio"]) { items[i].bgaudio = v }
             if let v = asDouble(d["split"]) { items[i].split = max(0, v) }
@@ -508,11 +524,11 @@ final class Engine: ObservableObject {
         let now = nowT()
         var st: [String: Any] = [
             "ok": true, "name": name, "mode": mode, "idx": idx, "sel": sel, "next": next, "label": label,
-            "left": (mode == "gap" || mode == "wait") ? max(0, (until - now) * 10).rounded() / 10 : 0.0, "err": err as Any? ?? NSNull(), "restarts": restarts,
+            "left": (mode == "gap" || mode == "wait") && !(showingImage && items[idx].secs <= 0) ? max(0, (until - now) * 10).rounded() / 10 : 0.0, "err": err as Any? ?? NSNull(), "restarts": restarts,
             "auto": auto, "loop": loop, "defsub": defsub, "pid": Int(mpv.proc?.processIdentifier ?? 0), "defpre": defpre, "defpost": defpost, "resume": resume as Any? ?? NSNull(), "folder": folder,
             "items": items.map { i -> [String: Any] in
                 ["kind": i.kind, "pre": i.pre as Any? ?? NSNull(), "post": i.post as Any? ?? NSNull(), "vol": i.vol as Any? ?? NSNull(), "alang": i.alang, "slang": i.slang,
-                 "secs": i.secs, "text": i.text, "name": i.title, "ok": i.kind != "film" || FileManager.default.fileExists(atPath: i.path), "loop": i.loop, "split": i.split, "bg": i.bg, "bgaudio": i.bgaudio, "submode": i.submode as Any? ?? NSNull(),
+                 "secs": i.secs, "text": i.text, "name": i.title, "ok": (i.kind != "film" && i.kind != "immagine") || FileManager.default.fileExists(atPath: i.path), "loop": i.loop, "split": i.split, "bg": i.bg, "bgaudio": i.bgaudio, "submode": i.submode as Any? ?? NSNull(),
                  "custom": i.kind == "film" && (fileSets[i.path] != nil || !i.alang.isEmpty || !i.slang.isEmpty || i.submode != nil || i.vol != nil), "memo": fileMemo(i.path)] },
             "presets": presets, "lib": videosIn(folder).map { Item(path: $0).title }, "saved": savedLists(),
             "playing": false, "pause": false, "time": 0.0, "dur": 0.0, "audio": [Any](), "sub": [Any](), "video": [Any](), "chapters": [Any](),
@@ -545,14 +561,14 @@ final class Engine: ObservableObject {
         catch { log("stato non leggibile dall'interfaccia:", error) }
     }
     private func refreshPreview() {
-        guard previewOn, mode == "playing" else { if previewImage != nil { DispatchQueue.main.async { self.previewImage = nil } }; return }
+        guard previewOn, mode == "playing" || showingImage else { if previewImage != nil { DispatchQueue.main.async { self.previewImage = nil } }; return }
         let img = preview().flatMap { NSImage(data: $0) }
         DispatchQueue.main.async { self.previewImage = img }
     }
     func setPreview(_ on: Bool) { q.async { self.previewOn = on } }
     /// JPEG di ciò che si vede ora sullo schermo della sala (nil se è nero). In cache per ~0,45 s.
     private func preview() -> Data? {
-        guard mode == "playing" else { return nil }
+        guard mode == "playing" || showingImage else { return nil }
         if nowT() - pvT < 0.45 { return pvData }
         let f = NSTemporaryDirectory() + "dolly-\(getpid())-preview.jpg"
         do { try mpv.ipc([["screenshot-to-file", f, "window"]], timeout: 8); pvData = try Data(contentsOf: URL(fileURLWithPath: f)) } catch { pvData = nil }

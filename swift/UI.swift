@@ -14,7 +14,7 @@ func fmt(_ s: Double) -> String {
     return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
 }
 func tc(_ s: Double) -> String { let t = max(0, Int(s)); return String(format: "%02d:%02d:%02d", t / 3600, t % 3600 / 60, t % 60) }
-func pickFiles(folders: Bool = false, types: [String] = ["mp4", "avi", "mkv"], multiple: Bool = true, prompt: String) -> [String] {
+func pickFiles(folders: Bool = false, types: [String] = ["mp4", "avi", "mkv", "mov"], multiple: Bool = true, prompt: String) -> [String] {
     let p = NSOpenPanel(); p.canChooseFiles = !folders; p.canChooseDirectories = folders; p.allowsMultipleSelection = multiple; p.message = prompt
     if !folders { p.allowedContentTypes = types.compactMap { UTType(filenameExtension: $0) } }
     return p.runModal() == .OK ? p.urls.map { $0.path } : []
@@ -219,7 +219,7 @@ struct HeaderBar: View {
         if !s.ok { return tr("player non risponde") }
         switch s.mode {
         case "gap": return trf("NERO %d″", Int(s.left))
-        case "wait": return trf("INTERVALLO %@", fmt(s.left))
+        case "wait": return s.showingImage ? (s.left > 0 ? trf("IMMAGINE %@", fmt(s.left)) : tr("IMMAGINE")) : trf("INTERVALLO %@", fmt(s.left))
         case "playing": return s.pause ? tr("IN PAUSA") : (looping ? tr("IN ONDA · RIPETE") : tr("IN ONDA"))
         default: return tr("PRONTO")
         }
@@ -364,7 +364,8 @@ struct ScalettaPanel: View {
             Divider()
             HStack(spacing: 8) {
                 Menu {
-                    Button(tr("Film (mp4, avi, mkv)…")) { let p = pickFiles(prompt: tr("Aggiungi film (mp4, avi, mkv)")); if !p.isEmpty { engine.send(["a": "add", "paths": p]) } }
+                    Button(tr("Film (mp4, avi, mkv, mov)…")) { let p = pickFiles(prompt: tr("Aggiungi film (mp4, avi, mkv, mov)")); if !p.isEmpty { engine.send(["a": "add", "paths": p]) } }
+                    Button(tr("Immagini…")) { let p = pickFiles(types: IMAGE_EXT.sorted(), prompt: tr("Aggiungi immagini")); if !p.isEmpty { engine.send(["a": "add", "paths": p]) } }
                     Button(tr("Tutti i film di una cartella…")) { let p = pickFiles(folders: true, multiple: false, prompt: tr("Aggiungi tutti i film di una cartella")); if !p.isEmpty { engine.send(["a": "add", "paths": p]) } }
                     Button(tr("DCP (cartella)…")) { let p = pickFiles(folders: true, multiple: false, prompt: tr("Scegli la cartella del DCP")); if !p.isEmpty { engine.send(["a": "add", "paths": p]) } }
                     Button(tr("Tutta la libreria")) { engine.send(["a": "addlib"]) }
@@ -445,10 +446,11 @@ struct ItemRow: View {
             }
         }
     }
-    var icon: String { it.kind == "pausa" ? "cup.and.saucer" : it.kind == "nero" ? "moon.zzz" : "film" }
+    var icon: String { it.kind == "pausa" ? "cup.and.saucer" : it.kind == "nero" ? "moon.zzz" : it.kind == "immagine" ? "photo" : "film" }
     var caption: String {
         var p: [String] = []
         if it.kind == "pausa" || it.kind == "nero" { p.append(fmt(it.secs)) }
+        if it.kind == "immagine" { p.append(it.secs > 0 ? fmt(it.secs) : tr("fino ad avanti")) }
         if let a = it.pre { p.append(trf("nero prima %d″", Int(a))) }
         if let a = it.post { p.append(trf("nero dopo %d″", Int(a))) }
         if !it.alang.isEmpty || !it.slang.isEmpty { p.append((it.alang.isEmpty ? "—" : it.alang) + " → " + (it.slang.isEmpty ? "—" : it.slang)) }
@@ -471,7 +473,7 @@ struct BgControls: View {
             HStack { FieldLabel(tr("Sfondo"))
                 Text((it.bg ?? "").isEmpty ? tr("nero") : ((it.bg ?? "") as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                 Spacer()
-                Button(tr("Scegli…")) { if let p = pickFiles(types: ["jpg", "jpeg", "png", "heic", "gif", "mp4", "mov", "mkv", "m4v"], multiple: false, prompt: tr("Immagine o video per lo sfondo dell'intervallo")).first { engine.sendItem(i, ["bg": p]) } }.controlSize(.small)
+                Button(tr("Scegli…")) { if let p = pickFiles(types: IMAGE_EXT.sorted() + ["mp4", "mov", "mkv", "m4v"], multiple: false, prompt: tr("Immagine o video per lo sfondo dell'intervallo")).first { engine.sendItem(i, ["bg": p]) } }.controlSize(.small)
                 if !(it.bg ?? "").isEmpty { Button(tr("Togli")) { engine.sendItem(i, ["bg": ""]) }.controlSize(.small) } }
             if !(it.bg ?? "").isEmpty { Toggle(tr("Audio dello sfondo"), isOn: Binding(get: { it.bgaudio ?? false }, set: { engine.sendItem(i, ["bgaudio": $0]) })).toggleStyle(.switch).controlSize(.small) }
             HStack { FieldLabel(tr("Preset"))
@@ -513,6 +515,11 @@ struct ItemSettings: View {
                 if it.kind == "pausa" { TextRow(label: tr("Testo"), value: it.text, placeholder: tr("Intervallo")) { engine.sendItem(i, ["text": $0]) } }
                 OptField(label: tr("Durata (s)"), value: it.secs, placeholder: "") { engine.sendItem(i, ["secs": $0]) }
                 if it.kind == "pausa" { BgControls(engine: engine, i: i, it: it) }
+            } else if it.kind == "immagine" {
+                OptField(label: tr("Durata (s)"), value: it.secs, placeholder: "10") { engine.sendItem(i, ["secs": Double($0.replacingOccurrences(of: ",", with: ".")) ?? 10]) }
+                Text(tr("Con 0 l’immagine resta sullo schermo finché non vai avanti.")).font(.caption).foregroundStyle(.secondary)
+                OptField(label: tr("Nero prima (s)"), value: it.pre, placeholder: n(s.defpre)) { engine.sendItem(i, ["pre": $0]) }
+                OptField(label: tr("Nero dopo (s)"), value: it.post, placeholder: n(s.defpost)) { engine.sendItem(i, ["post": $0]) }
             } else {
                 FileResetBar(engine: engine, i: i, it: it)
                 Group {
@@ -566,7 +573,7 @@ struct MonitorPanel: View {
         ZStack {
             Rectangle().fill(.black)
             if on && live.status == .live && !clean { LiveLayerView(layer: live.layer) }   // (con DOLLY_CLEAN, solo screenshot: sempre l'immagine del motore)
-            else if on, s.mode == "playing", let im = engine.previewImage { Image(nsImage: im).resizable().scaledToFit() }
+            else if on, s.mode == "playing" || s.showingImage, let im = engine.previewImage { Image(nsImage: im).resizable().scaledToFit() }
             else if s.mode == "wait" { Text(s.items.indices.contains(s.idx) && s.items[s.idx].kind == "pausa" ? (s.items[s.idx].text + "\n" + fmt(s.left)) : "").multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.75)).font(.title2) }
             else { Text(s.mode == "playing" ? (on ? tr("Anteprima in arrivo…") : tr("Anteprima spenta")) : tr("NERO")).font(.system(size: 13, weight: .medium)).tracking(2).foregroundStyle(.white.opacity(0.35)) }
             VStack { HStack {
@@ -580,7 +587,7 @@ struct MonitorPanel: View {
         .overlay(alignment: .bottomTrailing) { if on && live.status == .noPermission && !clean { permissionHint.padding(10) } }
         .contextMenu { Toggle(tr("Anteprima attiva"), isOn: $on) }
     }
-    var badge: String { s.mode == "playing" ? tr("PROIETTORE") : s.mode == "wait" ? tr("INTERVALLO") : tr("NERO") }
+    var badge: String { s.mode == "playing" || s.showingImage ? tr("PROIETTORE") : s.mode == "wait" ? tr("INTERVALLO") : tr("NERO") }
     var badgeColor: Color { s.mode == "playing" ? cueRed.opacity(0.9) : Color.white.opacity(0.18) }
     var note: String { live.status == .noPermission ? tr("anteprima a scatti (manca il permesso)") : tr("anteprima a scatti") }
     var permissionHint: some View {
@@ -590,8 +597,8 @@ struct MonitorPanel: View {
     var timecode: some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             if s.mode == "gap" || s.mode == "wait" {
-                Text(fmt(s.left)).font(.system(size: 30, weight: .medium, design: .monospaced)).foregroundStyle(.orange)
-                Text(s.mode == "gap" ? trf("nero prima di “%@”", s.items.indices.contains(s.next) ? s.items[s.next].label : "") : tr("intervallo")).foregroundStyle(.secondary)
+                Text(s.showingImage && s.left <= 0 ? "∞" : fmt(s.left)).font(.system(size: 30, weight: .medium, design: .monospaced)).foregroundStyle(.orange)
+                Text(s.mode == "gap" ? trf("nero prima di “%@”", s.items.indices.contains(s.next) ? s.items[s.next].label : "") : s.showingImage ? (s.left > 0 ? tr("immagine") : tr("immagine fino ad avanti")) : tr("intervallo")).foregroundStyle(.secondary)
             } else {
                 Text(tc(s.time)).font(.system(size: 30, weight: .medium, design: .monospaced))
                 Text("−\(tc(max(0, s.dur - s.time)))").font(.system(size: 14, design: .monospaced)).foregroundStyle(.secondary)
@@ -612,7 +619,7 @@ struct MonitorPanel: View {
                 Button { engine.send(["a": "next"]) } label: { Image(systemName: "forward.end.fill").font(.system(size: 17)) }.help(tr("Successivo"))
                 Button { confirm(tr("Fermare e tornare allo schermo nero?")) { engine.send(["a": "stop"]) } } label: { Image(systemName: "stop.fill").font(.system(size: 15)) }.help(tr("Ferma e schermo nero"))
                 if s.mode == "gap" || s.mode == "wait" { Button { engine.send(["a": "skipgap"]) } label: { Label(tr("Salta"), systemImage: "forward.fill") }.buttonStyle(.bordered) }
-                if s.mode == "wait" { Button { engine.send(["a": "extend", "v": 60]) } label: { Label(tr("+1 min"), systemImage: "plus") }.buttonStyle(.bordered) }
+                if s.mode == "wait" && !(s.showingImage && s.left <= 0) { Button { engine.send(["a": "extend", "v": 60]) } label: { Label(tr("+1 min"), systemImage: "plus") }.buttonStyle(.bordered) }
             }.buttonStyle(.plain)
             HStack(spacing: 8) {
                 PillToggle(symbol: "repeat", label: tr("Ripeti"), isOn: Binding(get: { let v = s.s("loop-file"); return !v.isEmpty && v != "no" }, set: { engine.send(["a": "set", "p": "loop-file", "v": $0 ? "inf" : "no"]) }), help: tr("Il film in corso ricomincia da capo; togli per proseguire con la scaletta"))

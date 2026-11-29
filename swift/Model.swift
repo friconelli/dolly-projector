@@ -1,6 +1,6 @@
 import Foundation
 
-let VIDEO_EXT: Set<String> = ["mp4", "avi", "mkv"]   // gli unici formati supportati
+let VIDEO_EXT: Set<String> = ["mp4", "avi", "mkv", "mov"]   // formati video supportati (per le immagini vedi Images.swift)
 
 /// Proprietà impostabili dal telecomando: nome -> (tipo, min, max). Tutto il resto viene rifiutato.
 let PROPS: [String: (kind: Character, lo: Double, hi: Double)] = [
@@ -13,7 +13,7 @@ let PROPS: [String: (kind: Character, lo: Double, hi: Double)] = [
     "audio-channels": ("s", 0, 0), "ontop": ("b", 0, 0)]
 let READ_PROPS = Array(PROPS.keys)
 
-/// Elemento di scaletta: film (mp4/avi/mkv) | pausa (intervallo con testo e conto alla rovescia) | nero (schermo nero per N secondi, senza scritte).
+/// Elemento di scaletta: film (mp4/avi/mkv/mov o DCP) | immagine (per secs secondi, 0 = finché non si va avanti) | pausa (intervallo con testo e conto alla rovescia) | nero (schermo nero per N secondi, senza scritte).
 struct Item: Equatable {
     var kind = "film"
     var path = ""
@@ -30,6 +30,8 @@ struct Item: Equatable {
     var submode: String? = nil   // sottotitoli di questo film: nil = predefinito della scena; "file" | "none" | "forced" | "full"
 
     init(path: String = "", kind: String = "film", secs: Double = 600, text: String = "") { self.path = path; self.kind = kind; self.secs = secs; self.text = text }
+    /// Elemento per un file aggiunto alla scaletta: film oppure immagine, secondo l'estensione.
+    static func file(_ path: String) -> Item { isImagePath(path) ? Item(path: path, kind: "immagine", secs: 10) : Item(path: path) }
     init(dict d: [String: Any]) {
         kind = asString(d["kind"]) ?? "film"; path = asString(d["path"]) ?? ""
         pre = asDouble(d["pre"]); post = asDouble(d["post"]); vol = asDouble(d["vol"])
@@ -43,8 +45,9 @@ struct Item: Equatable {
     var title: String { kind == "pausa" ? (text.isEmpty ? tr("Pausa") : text) : kind == "nero" ? trf("Nero (%@ s)", secs == secs.rounded() ? String(Int(secs)) : String(secs)) : (Dcp.isCPLPath(path) ? Dcp.title(path) + ".dcp" : (path as NSString).lastPathComponent) }
 }
 
-/// I film di un percorso: un file mp4/avi/mkv, un CPL di DCP, una cartella-DCP (un elemento per ogni versione del film) oppure una cartella di film (file e sottocartelle-DCP, in ordine di nome).
-func videosIn(_ path: String) -> [String] {
+/// I film di un percorso: un file video, un CPL di DCP, una cartella-DCP (un elemento per ogni versione del film) oppure una cartella di film (file e sottocartelle-DCP, in ordine di nome).
+/// Con `images` vale anche un file immagine, e una cartella senza film dà le sue immagini (la libreria dei film resta di soli video: le locandine non finiscono in scaletta da sole).
+func videosIn(_ path: String, images: Bool = false) -> [String] {
     var isDir: ObjCBool = false
     guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else { return [] }
     if isDir.boolValue {
@@ -57,10 +60,11 @@ func videosIn(_ path: String) -> [String] {
             guard FileManager.default.fileExists(atPath: p, isDirectory: &d) else { continue }
             if d.boolValue { out += Dcp.cpls(inFolder: p) } else if VIDEO_EXT.contains((n as NSString).pathExtension.lowercased()) { out.append(p) }
         }
+        if out.isEmpty && images { out = names.filter { !$0.hasPrefix(".") && isImagePath($0) }.map { (path as NSString).appendingPathComponent($0) } }
         return out
     }
     if Dcp.isCPLPath(path) { return Dcp.sniffCPL(path) ? [path] : [] }
-    return VIDEO_EXT.contains((path as NSString).pathExtension.lowercased()) ? [path] : []
+    return VIDEO_EXT.contains((path as NSString).pathExtension.lowercased()) || (images && isImagePath(path)) ? [path] : []
 }
 
 /// Stato per l'interfaccia (decodificato dal JSON dello stato del motore).
@@ -69,7 +73,7 @@ struct Chapter: Decodable, Equatable { var t: String; var s: Double }
 struct AudioDev: Decodable, Equatable { var id: String; var t: String }
 struct ItemState: Decodable, Equatable {
     var kind: String; var pre: Double?; var post: Double?; var vol: Double?; var alang: String; var slang: String; var secs: Double; var text: String; var name: String; var ok: Bool; var loop: Int; var split: Double? ; var bg: String?; var bgaudio: Bool?; var submode: String?; var custom: Bool?; var memo: String?   // custom: il file ha impostazioni proprie da poter ripristinare; memo: riassunto di quelle ricordate
-    var label: String { kind == "film" ? (name as NSString).deletingPathExtension : name }   // i nomi di pausa/nero possono contenere un punto
+    var label: String { kind == "film" || kind == "immagine" ? (name as NSString).deletingPathExtension : name }   // i nomi di pausa/nero possono contenere un punto
 }
 struct Resume: Decodable, Equatable { var idx: Int; var pos: Double }
 struct Info: Decodable, Equatable { var res: String?; var fps: Double?; var vcodec: String?; var acodec: String?; var dropped: Int? }
@@ -83,6 +87,8 @@ struct Snap: Decodable {
     var audio: [Track] = []; var sub: [Track] = []; var video: [Track] = []; var chapters: [Chapter] = []; var chapter: Int?
     var ab: [Double?] = [nil, nil]; var props: [String: JSONValue] = [:]; var adevs: [AudioDev] = []; var info = Info()
     init() {}
+    /// Sullo schermo c'è un'immagine della scaletta (l'intervallo a metà film non conta: lì l'elemento è un film).
+    var showingImage: Bool { mode == "wait" && items.indices.contains(idx) && items[idx].kind == "immagine" }
     func p(_ k: String) -> JSONValue { props[k] ?? .null }
     func d(_ k: String, _ def: Double = 0) -> Double { props[k]?.d ?? def }
     func b(_ k: String) -> Bool { props[k]?.b ?? false }

@@ -19,7 +19,7 @@ enum Dcp {
         }
         return nil
     }
-    /// Un percorso che finisce in .xml dentro la scaletta è sempre un DCP (gli altri film sono mp4/avi/mkv).
+    /// Un percorso che finisce in .xml dentro la scaletta è sempre un DCP (gli altri film sono mp4/avi/mkv/mov).
     static func isCPLPath(_ p: String) -> Bool { p.lowercased().hasSuffix(".xml") }
 
     /// Il documento è davvero un CPL? (si guarda solo l'inizio del file)

@@ -298,14 +298,14 @@ def t_misc():
     finally: s.stop()
 
 def t_cinema():
-    """Elementi da sala: intervallo con conto alla rovescia, lingua audio/sub e livello per film; solo mp4/avi/mkv."""
+    """Elementi da sala: intervallo con conto alla rovescia, lingua audio/sub e livello per film; video mp4/avi/mkv/mov e immagini."""
     s = Srv(MEDIA, files=["02_b.mkv"])
     try:
-        for f in ("x.mov", "x.webm", "x.m4v", "x.ts", "x.jpg", "x.txt"): open(os.path.join(s.home, f), "w").write("x")
-        s.act(a="add", paths=[os.path.join(s.home, f) for f in ("x.mov", "x.webm", "x.m4v", "x.ts", "x.jpg", "x.txt")])
-        check(len(s.state()["items"]) == 1, "mov/webm/m4v/ts/jpg/txt non vengono accettati")
+        for f in ("x.webm", "x.m4v", "x.ts", "x.txt"): open(os.path.join(s.home, f), "w").write("x")
+        s.act(a="add", paths=[os.path.join(s.home, f) for f in ("x.webm", "x.m4v", "x.ts", "x.txt")])
+        check(len(s.state()["items"]) == 1, "webm/m4v/ts/txt non vengono accettati")
         open(os.path.join(s.home, "y.AVI"), "w").write("x"); s.act(a="add", paths=[s.home])
-        check([i["name"] for i in s.state()["items"]][1:] == ["y.AVI"], "cartelle: solo mp4/avi/mkv (anche maiuscole)")
+        check([i["name"] for i in s.state()["items"]][1:] == ["y.AVI"], "cartelle con film: solo i video (anche maiuscole)")
         check("00_slide.jpg" not in s.state()["lib"] and len(s.state()["lib"]) == 7, f"la libreria mostra solo i video ({s.state()['lib']})")
         s.act(a="clear"); s.act(a="add", paths=[os.path.join(MEDIA, "02_b.mkv")]); s.act(a="addpause", secs=4, text="Intervallo")
         s.act(a="setitem", i=0, alang="eng", slang="ita", vol=55); s.act(a="move", i=1, d=-1)  # ordine: pausa, film
@@ -552,6 +552,41 @@ def t_sfondo_preset():
         check(s.state()["restarts"] == 0, "nessun riavvio")
     finally: s.stop()
 
+def t_immagini():
+    """Immagini e MOV in scaletta: formati, durata, immagine ferma, passaggio al film, file rotto, cartella di sole immagini."""
+    d = tempfile.mkdtemp(prefix="dolly-img-"); png = os.path.join(d, "a.png")
+    def ff(*a): subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *a], check=True)
+    ff("-f", "lavfi", "-i", "color=c=0x884422:s=640x360", "-frames:v", "1", png)
+    made = ["a.png"]
+    for ext, fmt_ in (("jpg", "jpeg"), ("bmp", "bmp"), ("tiff", "tiff"), ("heic", "heic"), ("psd", "psd"), ("gif", "gif")):
+        subprocess.run(["sips", "-s", "format", fmt_, png, "--out", os.path.join(d, "a." + ext)], check=True, stdout=subprocess.DEVNULL); made.append("a." + ext)
+    ff("-i", png, "-frames:v", "1", os.path.join(d, "a.webp")) if subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout.count("libwebp") else None
+    if os.path.exists(os.path.join(d, "a.webp")): made.append("a.webp")
+    open(os.path.join(d, "a.svg"), "w").write('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="red"/></svg>'); made.append("a.svg")
+    mov = os.path.join(d, "v.mov"); ff("-f", "lavfi", "-i", "testsrc=s=320x180:d=4", "-c:v", "prores_ks", "-pix_fmt", "yuv422p10le", mov)
+    s = Srv(MEDIA, files=["01_a.mp4"])
+    try:
+        s.act(a="clear"); s.act(a="add", paths=[d]); check([i["name"] for i in s.state()["items"]] == ["v.mov"], "una cartella con un video dà solo il video")
+        s.act(a="clear"); s.act(a="add", paths=[os.path.join(d, f) for f in made]); it = s.state()["items"]
+        check([i["kind"] for i in it] == ["immagine"] * len(made) and it[0]["secs"] == 10, f"immagini aggiunte con durata predefinita ({len(it)})")
+        for k, f in enumerate(made):
+            s.act(a="play", i=k); st = s.wait(lambda x: x["mode"] == "wait" and x["idx"] == k and x["playing"], 8)
+            time.sleep(.4); st = s.state()
+            check(st["mode"] == "wait" and st["idx"] == k and st["playing"] and st["info"]["res"] not in ("", "0×0") and not st["err"], f"{f} sullo schermo ({st['info']['res']}, {st['err']})")
+        s.act(a="stop"); s.act(a="clear"); s.act(a="add", paths=[png, mov]); s.act(a="setitem", i=0, secs=0); s.act(a="play", i=0)
+        s.wait(lambda x: x["mode"] == "wait", 5); time.sleep(3); st = s.state()
+        check(st["mode"] == "wait" and st["playing"] and st["left"] == 0, "con durata 0 l'immagine resta")
+        s.act(a="skipgap"); st = s.wait(lambda x: x["mode"] == "playing" and x["idx"] == 1 and x["time"] > .3, 8); check(st is not None, "avanti: parte il MOV (ProRes)")
+        s.act(a="setitem", i=0, secs=2); s.act(a="play", i=0); t = time.time()
+        check(s.wait(lambda x: x["mode"] == "playing" and x["idx"] == 1, 8) is not None and time.time() - t > 1.5, "allo scadere della durata passa al successivo")
+        s.act(a="stop"); s.act(a="clear"); s.act(a="add", paths=[png]); s.act(a="setitem", i=0, secs=1); s.act(a="play", i=0)
+        st = s.wait(lambda x: x["mode"] == "idle", 6); time.sleep(.5); check(st is not None and not s.state()["playing"], "ultima immagine finita: schermo nero")
+        bad = os.path.join(d, "rotta.jpg"); open(bad, "w").write("x"); s.act(a="clear"); s.act(a="add", paths=[bad, mov]); s.act(a="play", i=0)
+        st = s.wait(lambda x: x["mode"] == "playing" and x["idx"] == 1, 8); check(st is not None, "immagine rotta: passa oltre")
+        os.remove(mov); s.act(a="stop"); s.act(a="clear"); s.act(a="add", paths=[d]); check(all(i["kind"] == "immagine" for i in s.state()["items"]) and len(s.state()["items"]) >= len(made), "cartella di sole immagini: le aggiunge")
+        check(s.state()["restarts"] == 0, "nessun riavvio")
+    finally: s.stop()
+
 def t_remote():
     """Telecomando dal telefono: PIN, accesso, comandi ammessi e rifiutati, stato ridotto, anteprima."""
     import urllib.error
@@ -645,7 +680,7 @@ def t_update():
         f = http.server.ThreadingHTTPServer(("127.0.0.1", port + 1), Flaky); threading.Thread(target=f.serve_forever, daemon=True).start()
         try:
             o = run({"version": "9.9.7", "url": f"http://127.0.0.1:{port+1}/x.zip", "sha256": sha3, "bytes": len(data3)})
-            check(len(hits) >= 3 and hits[1] > 0 and hits[2] >= hits[1], f"download interrotto: riprende da dove era arrivato (partenze {hits})")
+            check(len(hits) >= 3 and max(hits) > 0 and hits == sorted(hits), f"download interrotto: riprende da dove era arrivato (partenze {hits})")   # un tentativo tagliato subito può non lasciare byte nuovi
             check(os.path.isdir(o.get("app", "") or "/nonexistent") or "archivio" in o.get("error", ""), f"dopo le riprese il file è completo e verificato ({str(o)[:120]})")
         finally: f.shutdown()
     finally: h.shutdown()
@@ -858,7 +893,7 @@ def t_nofolder():
         check(s.state()["restarts"] == 0, "nessun riavvio di mpv")
     finally: s.stop()
 
-TESTS = {"sequence": t_sequence, "gaps": t_gaps, "tracks": t_tracks, "failures": t_failures, "stress": t_stress, "crash": t_crash, "remote": t_remote, "trascinamento_gui": t_trascinamento_gui, "trascinamento_logica": t_trascinamento_logica, "inglese": t_inglese, "trascina_file": t_trascina_file, "update": t_update,
+TESTS = {"sequence": t_sequence, "gaps": t_gaps, "tracks": t_tracks, "failures": t_failures, "stress": t_stress, "crash": t_crash, "immagini": t_immagini, "remote": t_remote, "trascinamento_gui": t_trascinamento_gui, "trascinamento_logica": t_trascinamento_logica, "inglese": t_inglese, "trascina_file": t_trascina_file, "update": t_update,
          "playlists": t_playlists, "modes": t_modes, "misc": t_misc, "orphan": t_orphan, "cinema": t_cinema, "subtitles": t_subtitles, "autoresume": t_autoresume, "prevloop": t_prevloop, "lingue": t_lingue, "file_settings": t_file_settings, "reset": t_reset_scelte, "sottotitoli": t_sottotitoli, "loopfilm": t_loop_film, "intervallofilm": t_intervallo_film, "sfondo": t_sfondo_preset, "dcp": t_dcp, "multi": t_multi, "nofolder": t_nofolder}
 
 def main():
