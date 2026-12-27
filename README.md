@@ -9,6 +9,22 @@ App Mac di regia di proiezione per il cinema: mpv a schermo intero (senza contro
 - `legacy/` — prima versione (motore Python + interfaccia web), tenuta come riferimento.
 - Aspetto senza aprire finestre: `Dolly --snapshot out.png --folder CARTELLA --play 1`.
 
+## Preparazione e regia
+- In **Preparazione** puoi trascinare i divisori o nascondere le colonne laterali. La scaletta mostra miniature, durata, audio, sottotitoli e orari stimati. **Verifica proiezione** controlla i file e i dispositivi rilevati. Il controllo legge i metadati e prova a decodificare una miniatura. Verifica comunque l’uscita in sala.
+- **Regia** chiude i pannelli e attiva il lucchetto della timeline. Sbloccalo per spostarti. Il blocco riguarda i comandi locali di navigazione sulla timeline. I comandi del telecomando rimangono disponibili.
+- Passa sul grafico del film per vedere il timecode e la miniatura. Clicca la lente per ingrandire 48 fotogrammi. La rotella o il trackpad sopra questa scala spostano il film di un fotogramma alla volta. Anche **virgola** e **punto** fanno un passo indietro o avanti mettendo in pausa. Il trascinamento sposta la proiezione al rilascio. La griglia usa gli fps nominali. Con video a frequenza variabile usa i pulsanti per i passi singoli.
+- La timeline si riempie progressivamente. Rosso e blu indicano picchi e passaggi deboli, arancione l’intervallo, viola i capitoli e rosa i segnalibri temporanei. Dal menu dell’intervallo in alto puoi anticiparlo o posticiparlo di un minuto o annullarlo.
+- **Dissolvenza** porta luminosità e volume al minimo in 1,5 s. **Ripristina** torna ai livelli precedenti. **Nero immediato** disattiva il video mantenendo l’audio.
+
+## Monitor di controllo
+- Per l’anteprima fino a 60 fps, abilita Dolly Projector in Impostazioni di Sistema → Privacy e sicurezza → Registrazione schermo e riapri l’app. Senza permesso resta disponibile un’immagine al secondo.
+- **Audio sorgente** mostra i prossimi 30, 60 o 120 secondi della traccia selezionata. Il valore in alto indica il picco massimo e la sua distanza sulla timeline del film. Il giallo parte da −6 dBFS e il rosso da −1 dBFS. Sono picchi digitali prima del volume e dei filtri del mixer. Il livello acustico in sala dipende anche dall’impianto.
+- I due indicatori L/R mostrano il livello RMS dei primi due canali su 300 ms (mono duplicato). La loudness momentanea è espressa in LUFS su 400 ms. Dal pulsante con l’ingranaggio puoi cambiare soglie e intervallo di analisi. Gli avvisi di regia anticipano di 10 secondi i picchi da −3 dBFS (rosso) e i passaggi tra −60 e −30 dBFS che durano almeno 3 secondi (blu). Il rosso ha priorità. Gli avvisi si disattivano in pausa e con Muto. Il mixer resta manuale.
+- I pulsanti **−** e **+** regolano il volume di un punto percentuale per clic, tra 0 e 130%. Sopra il 100% il valore diventa arancione.
+
+## Intervalli
+Premi **Intervallo** sotto la scaletta. Scegli 5, 10, 15 o 20 minuti oppure scrivi la durata e il testo da mostrare in sala. Con un film selezionato scegli **Durante il film** e indica il minuto della pausa. Se il film è in corso e non ha ancora raggiunto la metà, puoi usare **A metà**. Ogni film ha un solo intervallo interno.
+
 ## Scaletta: avvio senza cartella e selezione multipla
 - La **cartella dei film è facoltativa**: all'avvio l'app non la chiede, parte con la scaletta vuota e i film si aggiungono dal pulsante + o trascinandoli. La cartella si sceglie quando serve (scheda Scena → *Scegli…*, o menu): la prima volta la scaletta già costruita resta com'è; cambiandola dopo, la scaletta riparte dai film della nuova cartella.
 - **Selezione multipla**: clic seleziona, ⌘+clic (Ctrl su Windows) aggiunge o toglie, Maiusc+clic seleziona un intervallo, ⌘A (Ctrl+A) tutto, Esc deseleziona. Sulla selezione: Canc toglie gli elementi (con conferma), il menu del clic destro li sposta su/giù, trascinare la maniglia di un elemento selezionato sposta tutto il blocco, e le impostazioni di uno dei selezionati (icona a destra) valgono per tutti.

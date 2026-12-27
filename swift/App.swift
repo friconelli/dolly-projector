@@ -155,7 +155,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if (e.keyCode == 51 || e.keyCode == 117) && !en.selection.isEmpty && (mods.isEmpty || mods == .command) { en.removeSelected(); return nil }
             guard e.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return e }
             let big = e.modifierFlags.contains(.shift)
+            if [43,47,123,124].contains(e.keyCode) && UserDefaults.standard.bool(forKey:"timelineLock") { return nil }
             switch e.keyCode {
+            case 43,47:
+                if en.snap.mode == "playing" { en.send(["a":e.keyCode == 43 ? "frameback" : "frame"]) }
             case 49: en.send(["a": "toggle"])
             case 123: en.send(["a": "seek", "v": big ? -60 : -10, "m": "relative"])
             case 124: en.send(["a": "seek", "v": big ? 60 : 10, "m": "relative"])

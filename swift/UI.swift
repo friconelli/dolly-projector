@@ -131,23 +131,18 @@ struct PropSlider: View {
         }
     }
 }
-/// Barra di avanzamento sottile in stile lettore professionale.
-struct ScrubBar: View {
-    let value: Double, total: Double, enabled: Bool; let commit: (Double) -> Void
-    @State private var drag: Double?; @State private var hover = false
+struct PanelDivider: View {
+    @Binding var width: Double
+    let range: ClosedRange<Double>
+    let direction: Double
+    @State private var initial: Double?
     var body: some View {
-        GeometryReader { g in
-            let frac = min(1, max(0, (drag ?? value) / max(1, total)))
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.12))
-                Capsule().fill(enabled ? Color.accentColor : Color.secondary).frame(width: g.size.width * frac)
-                Circle().fill(Color.white).shadow(radius: 1.5).frame(width: hover || drag != nil ? 13 : 0, height: 13).offset(x: g.size.width * frac - 6.5)
-            }
-            .frame(height: 5).frame(maxHeight: .infinity)
-            .contentShape(Rectangle()).onHover { hover = $0 }
-            .gesture(DragGesture(minimumDistance: 0).onChanged { if enabled { drag = Double(min(1, max(0, $0.location.x / g.size.width))) * total } }
-                .onEnded { _ in if let d = drag { commit(d); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { drag = nil } } })
-        }.frame(height: 20)
+        Divider().frame(width:5).contentShape(Rectangle())
+            .onHover { if $0 { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+            .gesture(DragGesture(minimumDistance:1,coordinateSpace:.global).onChanged { d in
+                if initial == nil { initial = width }
+                width = min(range.upperBound,max(range.lowerBound,(initial ?? width) + direction*d.translation.width))
+            }.onEnded { _ in initial = nil })
     }
 }
 
@@ -155,24 +150,44 @@ struct ScrubBar: View {
 struct RootView: View {
     @ObservedObject var engine: Engine
     @StateObject private var live = LivePreview()
+    @StateObject private var plan = ShowPlan()
+    @State private var studio = ProcessInfo.processInfo.environment["DOLLY_STUDIO"] == "1"
+    @State private var left = ProcessInfo.processInfo.environment["DOLLY_STUDIO"] != "1"
+    @State private var right = ProcessInfo.processInfo.environment["DOLLY_STUDIO"] != "1"
+    @AppStorage("queueWidth") private var queueWidth = 340.0
+    @AppStorage("inspectorWidth") private var inspectorWidth = 370.0
     var body: some View {
         VStack(spacing: 0) {
             HeaderBar(engine: engine)
             Divider()
-            HStack(spacing: 0) {
-                ScalettaPanel(engine: engine).frame(width: 340).background(.regularMaterial)
-                Divider()
-                MonitorPanel(engine: engine, live: live).frame(minWidth: 520)
-                Divider()
-                Inspector(engine: engine).frame(width: 360).background(.regularMaterial)
+            ConsoleBar(engine:engine,live:live,studio:$studio,left:$left,right:$right)
+            Divider()
+            GeometryReader { geo in
+                let maxLeft = max(310,min(520,geo.size.width-530-(right ? 370 : 0)))
+                let actualLeft = min(queueWidth,maxLeft)
+                let maxRight = max(370,min(550,geo.size.width-530-(left ? actualLeft : 0)))
+                HStack(spacing:0) {
+                    if left {
+                        ScalettaPanel(engine:engine).frame(width:actualLeft).background(.regularMaterial)
+                        PanelDivider(width:$queueWidth,range:310...maxLeft,direction:1)
+                    }
+                    MonitorPanel(engine:engine,live:live).frame(maxWidth:.infinity,maxHeight:.infinity)
+                    if right {
+                        PanelDivider(width:$inspectorWidth,range:370...maxRight,direction:-1)
+                        Inspector(engine:engine).frame(width:min(inspectorWidth,maxRight)).background(.regularMaterial)
+                    }
+                }
             }
         }
+        .environmentObject(plan)
         .frame(minWidth: 1240, minHeight: 720).background(Color(nsColor: .windowBackgroundColor)).ignoresSafeArea(.container, edges: .top)
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in refreshLive() }
         .onAppear { refreshLive() }
+        .onChange(of: live.status) { _ in refreshLive() }
         .onChange(of: engine.snap.pid) { _ in refreshLive() }
     }
     func refreshLive() {
+        plan.refresh(engine.snap,binary:engine.playerBinary)
         let on = UserDefaults.standard.object(forKey: "preview") as? Bool ?? true
         live.update(pid: engine.snap.pid, enabled: on)
         engine.setPreview(on && live.status != .live)   // le immagini a scatti servono solo se la cattura fluida non è attiva
@@ -294,7 +309,7 @@ struct ScalettaPanel: View {
     @State private var nameText = ""; @FocusState private var nameFocus: Bool
     @State private var gear: Int?
     @State private var showPause = false; @State private var showBlack = false
-    @State private var pmin = "10"; @State private var ptxt = tr("Intervallo"); @State private var bsec = "5"
+    @State private var bsec = "5"
     /// Riga su cui cadrebbe l'elemento i trascinato di dy punti. La riga trascinata si confronta con la sua posizione di partenza: quella misurata include già lo spostamento.
     func dropRow(_ i: Int, _ dy: CGFloat) -> Int {
         var f = rowFrames
@@ -373,6 +388,9 @@ struct ScalettaPanel: View {
                     Button(tr("Nero (secondi)…")) { showBlack = true }
                     Button(tr("Intervallo con conto alla rovescia…")) { showPause = true }
                 } label: { Label(tr("Aggiungi"), systemImage: "plus") }.menuStyle(.borderlessButton).fixedSize()
+                Button { showPause = true } label: {
+                    Label(tr("Intervallo"), systemImage: "cup.and.saucer")
+                }.controlSize(.small)
                 Spacer()
                 Text(trf("%d elementi", s.items.count)).font(.caption).foregroundStyle(.secondary)
             }.padding(.horizontal, 14).padding(.vertical, 8)
@@ -385,17 +403,92 @@ struct ScalettaPanel: View {
                 HStack { Spacer(); Button(tr("Aggiungi")) { engine.send(["a": "addblack", "secs": Double(bsec.replacingOccurrences(of: ",", with: ".")) ?? 5]); showBlack = false }.keyboardShortcut(.defaultAction) } }.padding(14).frame(width: 260)
         }
         .popover(isPresented: $showPause, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 10) { Text(tr("Aggiungi un intervallo")).font(.headline)
-                HStack { TextField("10", text: $pmin).textFieldStyle(.roundedBorder).frame(width: 60); Text("minuti") }
-                TextField(tr("Testo sullo schermo"), text: $ptxt).textFieldStyle(.roundedBorder)
-                Text(tr("Sullo schermo della sala compaiono il testo e il tempo che manca.")).font(.caption).foregroundStyle(.secondary)
-                HStack { Spacer(); Button(tr("Aggiungi")) { engine.send(["a": "addpause", "secs": (Double(pmin) ?? 10) * 60, "text": ptxt]); showPause = false }.keyboardShortcut(.defaultAction) } }.padding(14).frame(width: 300)
+            BreakEditor(engine: engine, presented: $showPause)
         }
     }
     func confirmIf(_ c: Bool, _ m: String, _ a: @escaping () -> Void) { if c { confirm(m, a) } else { a() } }
 }
 
+struct BreakEditor: View {
+    @ObservedObject var engine: Engine
+    @Binding var presented: Bool
+    @State private var minutes = "10"
+    @State private var title = tr("Intervallo")
+    @State private var inside = false
+    @State private var position = ""
+
+    private func seconds(_ input: String) -> Double? {
+        guard let value = Double(input.replacingOccurrences(of: ",", with: ".")),
+              value.isFinite, value * 60 >= 1, value <= 1440 else { return nil }
+        return value * 60
+    }
+    private var film: Int? {
+        let s = engine.snap
+        let i = engine.selection.min() ?? s.idx
+        return s.items.indices.contains(i) && s.items[i].kind == "film" ? i : nil
+    }
+    var body: some View {
+        let s = engine.snap
+        let duration = seconds(minutes)
+        let at = seconds(position)
+        let playing = film == s.idx && s.mode == "playing"
+        let valid = !inside || (film != nil && at != nil && (!playing ||
+            ((at ?? 0) > s.time && (s.dur <= 0 || (at ?? 0) < s.dur))))
+        VStack(alignment: .leading, spacing: 12) {
+            Label(tr("Aggiungi un intervallo"), systemImage: "cup.and.saucer").font(.headline)
+            if let i = film {
+                Picker("", selection: $inside) {
+                    Text(tr("Fine scaletta")).tag(false)
+                    Text(tr("Durante il film")).tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+                if inside {
+                    Text(s.items[i].label).lineLimit(1).font(.callout.bold())
+                    HStack {
+                        Text(tr("Intervallo a (min)"))
+                        TextField("45", text: $position).frame(width: 65)
+                        if playing && s.dur > 0 && s.time < s.dur / 2 {
+                            Button(tr("A metà")) { position = String(format: "%.2f", s.dur / 120) }
+                        }
+                    }
+                    if !valid && !position.isEmpty { Text(tr("Scegli un minuto valido ancora da proiettare.")).font(.caption).foregroundStyle(.orange) }
+                    if (s.items[i].split ?? 0) > 0 { Text(tr("Sostituirà l’intervallo già impostato.")).foregroundStyle(.orange).font(.caption) }
+                }
+            }
+            HStack {
+                ForEach([5, 10, 15, 20], id: \.self) { m in
+                    Button { minutes = String(m) } label: {
+                        Text("\(m) min").frame(maxWidth: .infinity)
+                    }.buttonStyle(.borderedProminent).tint(duration == Double(m * 60) ? Color.accentColor : Color.secondary)
+                }
+            }
+            HStack {
+                Text(tr("Durata (min)"))
+                TextField("10", text: $minutes).frame(width: 65)
+                Spacer()
+                if let duration { Text(fmt(duration)).monospacedDigit().foregroundStyle(.secondary) }
+            }
+            TextField(tr("Testo sullo schermo"), text: $title)
+            Text(tr("Sullo schermo della sala compaiono il testo e il tempo che manca.")).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button(tr("Annulla")) { presented = false }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(inside ? tr("Salva") : tr("Aggiungi")) {
+                    guard let duration, valid else { return }
+                    var command: [String: Any] = ["a": "addpause", "secs": duration, "text": title]
+                    if inside, let i = film, let at {
+                        command["a"] = "setitem"; command["i"] = i; command["split"] = at
+                    }
+                    engine.send(command)
+                    presented = false
+                }.keyboardShortcut(.defaultAction).disabled(duration == nil || !valid)
+            }
+        }.textFieldStyle(.roundedBorder).padding(16).frame(width: 350)
+    }
+}
+
 struct ItemRow: View {
+    @EnvironmentObject var plan: ShowPlan
+    var clip: ClipDetails? { guard let paths = s.paths, paths.indices.contains(i) else { return nil }; return plan.clips[paths[i]] }
     @ObservedObject var engine: Engine
     let i: Int; let it: ItemState; @Binding var gear: Int?
     var onGrip: (CGFloat) -> Void = { _ in }; var onGripEnd: (CGFloat) -> Void = { _ in }   // riordino: spostamento verso il basso in punti
@@ -410,11 +503,24 @@ struct ItemRow: View {
                 Image(systemName: "line.3.horizontal").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary.opacity(hover ? 0.9 : 0.35)).allowsHitTesting(false)
             }.frame(width: 14, height: 30).help(tr("Trascina per cambiare l'ordine"))
             Button { play() } label: {
-                ZStack { RoundedRectangle(cornerRadius: 7, style: .continuous).fill(cur ? cueRed : Color.primary.opacity(0.10)).frame(width: 30, height: 30)
-                    Image(systemName: cur ? "waveform" : (hover ? "play.fill" : icon)).font(.system(size: 12, weight: .semibold)).foregroundStyle(cur ? .white : .secondary) }
+                ZStack {
+                    if let image = clip?.image, !cur && !hover {
+                        Image(nsImage:image).resizable().scaledToFill().frame(width:44,height:32).clipShape(RoundedRectangle(cornerRadius:5))
+                    } else {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous).fill(cur ? cueRed : Color.primary.opacity(0.10)).frame(width: 30, height: 30)
+                    Image(systemName: cur ? "waveform" : (hover ? "play.fill" : icon)).font(.system(size: 12, weight: .semibold)).foregroundStyle(cur ? .white : .secondary) } }
             }.buttonStyle(.plain).help(tr("Avvia"))
             VStack(alignment: .leading, spacing: 1) {
                 Text(it.label).font(.system(size: 13, weight: .medium)).strikethrough(!it.ok).foregroundStyle(it.ok ? Color.primary : .red).lineLimit(1)
+                HStack(spacing:5) {
+                    if let range = plan.times[i] { Text(range).foregroundStyle(.teal) }
+                    if let clip {
+                        if let duration = clip.duration { Text(fmt(duration)) }
+                        if !clip.audio.isEmpty { Text(clip.audio) }
+                        if clip.subtitles { Image(systemName:"captions.bubble") }
+                    }
+                    if !it.ok { Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.red) }
+                }.font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                 if !caption.isEmpty { Text(caption).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
             }
             Spacer(minLength: 4)
@@ -556,18 +662,31 @@ struct ItemSettings: View {
 
 // MARK: monitor e trasporto
 struct MonitorPanel: View {
+    @StateObject private var reader = PeakReader()
+    @AppStorage("timelineLock") private var locked = false
+    func navigate(_ action: String) {
+        if s.mode == "idle" { engine.send(["a":action]) }
+        else { confirm(tr("Cambiare? Quello in corso si interrompe.")) { engine.send(["a":action]) } }
+    }
+    func step(_ back: Bool) -> some View {
+        Button { engine.send(["a":back ? "frameback" : "frame"]) } label: {
+            Image(systemName:back ? "backward.frame.fill" : "forward.frame.fill").font(.system(size:18)).frame(width:34,height:34).background(.quaternary,in:RoundedRectangle(cornerRadius:8))
+        }.disabled(locked || s.mode != "playing").help(back ? tr("Fotogramma precedente (,)") : tr("Fotogramma successivo (.)"))
+    }
     @ObservedObject var engine: Engine
     @ObservedObject var live: LivePreview
     var s: Snap { engine.snap }
     @AppStorage("preview") private var on = true
     let clean = ProcessInfo.processInfo.environment["DOLLY_CLEAN"] != nil   // solo per gli screenshot del sito
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 8) {
             monitor
+            AudioOverview(snapshot: s, binary: engine.playerBinary, reader:reader)
             timecode
+            FilmTimeline(engine:engine,reader:reader).zIndex(2)
             transport
             Spacer(minLength: 0)
-        }.padding(16)
+        }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(nsColor:.underPageBackgroundColor))
     }
     var monitor: some View {
         ZStack {
@@ -579,7 +698,21 @@ struct MonitorPanel: View {
             VStack { HStack {
                 Text(badge).font(.system(size: 10, weight: .bold)).tracking(1).padding(.horizontal, 7).padding(.vertical, 3).background(Capsule().fill(badgeColor)).foregroundStyle(.white)
                 Spacer()
-                if on && live.status != .live && !clean { Text(note).font(.system(size: 10)).foregroundStyle(.white.opacity(0.5)) }
+                if s.b("mute") { Text(tr("Muto")).bold().foregroundStyle(.orange).padding(4).background(.black) }
+                if s.faded == true || (!s.video.isEmpty && !s.video.contains { $0.sel }) { Text(tr("NERO")).bold().foregroundStyle(.orange).padding(4).background(.black) }
+                if on && !clean && s.mode == "playing" {
+                    if live.status == .live {
+                        Text(s.pause || live.fps == 0 ? "LIVE" : "LIVE · \(live.fps) fps")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.white)
+                            .padding(5).background(.black.opacity(0.65), in: Capsule())
+                            .help(tr("Fotogrammi inviati al monitor nell’ultimo secondo"))
+                    } else if live.status == .failed {
+                        Button(tr("1 fps · Riprova")) { live.retry() }.controlSize(.small).help(live.failure)
+                    } else {
+                        Text(live.status == .starting ? tr("Anteprima in arrivo…") : note)
+                            .font(.caption).foregroundStyle(.white).padding(5).background(.black.opacity(0.65), in: Capsule())
+                    }
+                }
             }; Spacer() }.padding(10)
         }
         .aspectRatio(16 / 9, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -600,47 +733,61 @@ struct MonitorPanel: View {
                 Text(s.showingImage && s.left <= 0 ? "∞" : fmt(s.left)).font(.system(size: 30, weight: .medium, design: .monospaced)).foregroundStyle(.orange)
                 Text(s.mode == "gap" ? trf("nero prima di “%@”", s.items.indices.contains(s.next) ? s.items[s.next].label : "") : s.showingImage ? (s.left > 0 ? tr("immagine") : tr("immagine fino ad avanti")) : tr("intervallo")).foregroundStyle(.secondary)
             } else {
-                Text(tc(s.time)).font(.system(size: 30, weight: .medium, design: .monospaced))
+                Text(tc(s.time) + String(format:".%03d",Int(s.time*1000)%1000)).font(.system(size: 25, weight: .medium, design: .monospaced))
                 Text("−\(tc(max(0, s.dur - s.time)))").font(.system(size: 14, design: .monospaced)).foregroundStyle(.secondary)
                 Text("/ \(tc(s.dur))").font(.system(size: 14, design: .monospaced)).foregroundStyle(.tertiary)
             }
             Spacer()
         }
-        .overlay(alignment: .bottom) { ScrubBar(value: s.time, total: max(1, s.dur), enabled: s.mode == "playing") { engine.send(["a": "seek", "v": $0]) }.offset(y: 30) }
-        .padding(.bottom, 26)
     }
     var transport: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 22) {
-                Button { engine.send(["a": "prev"]) } label: { Image(systemName: "backward.end.fill").font(.system(size: 17)) }.help(tr("Inizio del film / precedente"))
+        VStack(spacing: 8) {
+            HStack(spacing: 14) {
+                Button { navigate("prev") } label: { Image(systemName: "backward.end.fill").font(.system(size: 17)) }.help(tr("Inizio del film / precedente"))
+                if s.mode == "playing" { step(true) }
                 Button { engine.send(["a": "toggle"]) } label: {
                     Image(systemName: s.mode == "playing" && !s.pause ? "pause.fill" : "play.fill").font(.system(size: 22, weight: .semibold)).foregroundStyle(.white).frame(width: 54, height: 54).background(Circle().fill(Color.accentColor))
                 }.help(tr("Avvia / pausa (spazio)"))
-                Button { engine.send(["a": "next"]) } label: { Image(systemName: "forward.end.fill").font(.system(size: 17)) }.help(tr("Successivo"))
+                if s.mode == "playing" { step(false) }
+                Button { navigate("next") } label: { Image(systemName: "forward.end.fill").font(.system(size: 17)) }.help(tr("Successivo"))
                 Button { confirm(tr("Fermare e tornare allo schermo nero?")) { engine.send(["a": "stop"]) } } label: { Image(systemName: "stop.fill").font(.system(size: 15)) }.help(tr("Ferma e schermo nero"))
-                if s.mode == "gap" || s.mode == "wait" { Button { engine.send(["a": "skipgap"]) } label: { Label(tr("Salta"), systemImage: "forward.fill") }.buttonStyle(.bordered) }
+                if s.mode == "gap" || s.mode == "wait" { Button { if locked { confirm(tr("Cambiare? Quello in corso si interrompe.")) { engine.send(["a":"skipgap"]) } } else { engine.send(["a":"skipgap"]) } } label: { Label(tr("Salta"), systemImage: "forward.fill") }.buttonStyle(.bordered) }
                 if s.mode == "wait" && !(s.showingImage && s.left <= 0) { Button { engine.send(["a": "extend", "v": 60]) } label: { Label(tr("+1 min"), systemImage: "plus") }.buttonStyle(.bordered) }
             }.buttonStyle(.plain)
             HStack(spacing: 8) {
                 PillToggle(symbol: "repeat", label: tr("Ripeti"), isOn: Binding(get: { let v = s.s("loop-file"); return !v.isEmpty && v != "no" }, set: { engine.send(["a": "set", "p": "loop-file", "v": $0 ? "inf" : "no"]) }), help: tr("Il film in corso ricomincia da capo; togli per proseguire con la scaletta"))
-                PillToggle(symbol: "eye.slash", label: tr("Nero immagine"), isOn: Binding(get: { s.video.count > 0 && !s.video.contains { $0.sel } }, set: { engine.send(["a": "vid", "v": $0 ? "no" : "auto"]) }), help: tr("Toglie l’immagine, l’audio continua"))
+                PillToggle(symbol: "eye.slash", label: tr("Nero immediato"), isOn: Binding(get: { s.video.count > 0 && !s.video.contains { $0.sel } }, set: { engine.send(["a": "vid", "v": $0 ? "no" : "auto"]) }), help: tr("Toglie l’immagine, l’audio continua"))
                 PillToggle(symbol: "speaker.slash", label: tr("Muto"), isOn: Binding(get: { s.b("mute") }, set: { engine.send(["a": "set", "p": "mute", "v": $0]) }))
                 Spacer()
-                Image(systemName: "speaker.fill").font(.system(size: 11)).foregroundStyle(.secondary)
-                VolumeSlider(engine: engine).frame(width: 130)
-                Image(systemName: "speaker.wave.3.fill").font(.system(size: 11)).foregroundStyle(.secondary)
+                Button(s.faded == true ? tr("Ripristina") : tr("Dissolvenza")) { engine.send(["a":"fade"]) }
+                    .disabled(s.mode != "playing").controlSize(.small)
+            }
+            HStack {
+                Image(systemName: s.b("mute") ? "speaker.slash.fill" : "speaker.wave.2.fill").foregroundStyle(s.b("mute") ? Color.orange : .secondary)
+                VolumeSlider(engine: engine).disabled(s.faded == true)
             }
         }
     }
 }
 struct VolumeSlider: View {
     @ObservedObject var engine: Engine
-    @State private var drag: Double?
+    var value: Double { engine.snap.d("volume", 100) }
+    func change(_ v: Double) {
+        engine.send(["a": "set", "p": "volume", "v": min(130, max(0, v))])
+    }
+    func step(_ delta: Double) -> some View {
+        Button { change(value + delta) } label: {
+            Image(systemName: delta < 0 ? "minus" : "plus").frame(width: 22, height: 20)
+        }.disabled(delta < 0 ? value <= 0 : value >= 130)
+        .help(delta < 0 ? tr("Abbassa volume") : tr("Alza volume"))
+    }
     var body: some View {
-        let cur = drag ?? engine.snap.d("volume", 100)
-        HStack(spacing: 6) {
-            DollySlider(value: Binding(get: { cur }, set: { drag = $0; engine.send(["a": "set", "p": "volume", "v": $0]) }), range: 0...130, step: 1) { e in if !e { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { drag = nil } } }
-            Text("\(Int(cur))").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).frame(width: 26, alignment: .trailing)
+        HStack(spacing: 8) {
+            step(-1)
+            DollySlider(value: Binding(get: { value }, set: change), range: 0...130, step: 1) { _ in }
+            step(1)
+            Text("\(Int(value.rounded()))%").font(.system(size: 13, weight: .semibold, design: .monospaced))
+                .foregroundStyle(value > 100 ? Color.orange : .primary).frame(width: 46, alignment: .trailing)
         }
     }
 }
@@ -818,6 +965,7 @@ struct ImageTab: View {
 }
 
 struct MoreTab: View {
+    @AppStorage("timelineLock") private var locked = false
     @ObservedObject var engine: Engine
     var s: Snap { engine.snap }
     @State private var msg = ""
@@ -831,7 +979,7 @@ struct MoreTab: View {
                 Button { engine.send(["a": "frameback"]) } label: { Image(systemName: "backward.frame") }.help(tr("Un fotogramma indietro"))
                 Button { engine.send(["a": "frame"]) } label: { Image(systemName: "forward.frame") }.help(tr("Un fotogramma avanti"))
             }
-        }
+        }.disabled(locked)
         RemoteCard()
         Card(title: tr("Messaggio sullo schermo della sala"), symbol: "text.bubble") {
             HStack { TextField(tr("Es. Si prega di spegnere i cellulari"), text: $msg).textFieldStyle(.roundedBorder); Button(tr("Mostra 8″")) { engine.send(["a": "text", "v": msg, "ms": 8000]) } }

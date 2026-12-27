@@ -83,6 +83,9 @@ struct Snap: Decodable {
     var name = tr("Scena"); var mode = "idle"; var idx = -1; var sel = 0; var next = -1; var label = ""; var left = 0.0
     var err: String?; var restarts = 0; var auto = true; var loop = false; var defpre = 0.0; var defpost = 0.0
     var resume: Resume?; var defsub = "file"; var pid = 0; var folder = ""; var items: [ItemState] = []; var lib: [String] = []; var saved: [String] = []; var presets: [Preset] = []
+    var paths: [String]?
+    var faded: Bool?
+    var mediaPath: String?
     var playing = false; var pause = false; var time = 0.0; var dur = 0.0
     var audio: [Track] = []; var sub: [Track] = []; var video: [Track] = []; var chapters: [Chapter] = []; var chapter: Int?
     var ab: [Double?] = [nil, nil]; var props: [String: JSONValue] = [:]; var adevs: [AudioDev] = []; var info = Info()

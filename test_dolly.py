@@ -893,7 +893,31 @@ def t_nofolder():
         check(s.state()["restarts"] == 0, "nessun riavvio di mpv")
     finally: s.stop()
 
-TESTS = {"sequence": t_sequence, "gaps": t_gaps, "tracks": t_tracks, "failures": t_failures, "stress": t_stress, "crash": t_crash, "immagini": t_immagini, "remote": t_remote, "trascinamento_gui": t_trascinamento_gui, "trascinamento_logica": t_trascinamento_logica, "inglese": t_inglese, "trascina_file": t_trascina_file, "update": t_update,
+def t_regia():
+    """Passo avanti e indietro, pausa, dissolvenza e ripristino sul player Swift."""
+    if not os.environ.get("DOLLY_BIN"): return
+    s = Srv(MEDIA, files=["01_a.mp4"])
+    try:
+        s.act(a="play", i=0)
+        assert s.wait(lambda x: x["time"] > .3, 6)
+        s.act(a="fineSeek", v=2)
+        st = s.wait(lambda x: x["pause"] and abs(x["time"]-2) < .1, 3)
+        check(st is not None, "la timeline fine si ferma sul punto scelto")
+        check("paths" not in st and "mediaPath" not in st, "i percorsi delle anteprime restano locali")
+        start = st["time"]
+        period = 1/st["info"]["fps"]
+        s.act(a="frame")
+        check(s.wait(lambda x: x["pause"] and abs(x["time"]-start-period)<period/2, 3) is not None, "avanti di un fotogramma")
+        s.act(a="frameback")
+        check(s.wait(lambda x: x["pause"] and abs(x["time"]-start)<period/2, 3) is not None, "indietro di un fotogramma")
+        s.act(a="set", p="volume", v=63)
+        s.act(a="set", p="brightness", v=9)
+        for v,b in [(0,-100),(63,9)]:
+            s.act(a="fade")
+            check(s.wait(lambda x: abs(x["props"]["volume"]-v)<.1 and x["props"]["brightness"]==b, 4) is not None, f"dissolvenza a {v}% e luminosità {b}")
+    finally: s.stop()
+
+TESTS = {"regia": t_regia, "sequence": t_sequence, "gaps": t_gaps, "tracks": t_tracks, "failures": t_failures, "stress": t_stress, "crash": t_crash, "immagini": t_immagini, "remote": t_remote, "trascinamento_gui": t_trascinamento_gui, "trascinamento_logica": t_trascinamento_logica, "inglese": t_inglese, "trascina_file": t_trascina_file, "update": t_update,
          "playlists": t_playlists, "modes": t_modes, "misc": t_misc, "orphan": t_orphan, "cinema": t_cinema, "subtitles": t_subtitles, "autoresume": t_autoresume, "prevloop": t_prevloop, "lingue": t_lingue, "file_settings": t_file_settings, "reset": t_reset_scelte, "sottotitoli": t_sottotitoli, "loopfilm": t_loop_film, "intervallofilm": t_intervallo_film, "sfondo": t_sfondo_preset, "dcp": t_dcp, "multi": t_multi, "nofolder": t_nofolder}
 
 def main():

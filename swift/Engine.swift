@@ -14,7 +14,9 @@ final class Engine: ObservableObject {
     let q = DispatchQueue(label: "dolly.engine")
     let folder: String, home: String
     static var homePath: String { ProcessInfo.processInfo.environment["DOLLY_HOME"] ?? NSHomeDirectory() + "/Library/Application Support/Dolly" }
-    private var mpv: Mpv
+    private let mpv: Mpv
+    var outputScreen: Int { mpv.screen }
+    var playerBinary: String { mpv.binary }
     private var timer: DispatchSourceTimer?
     private var caff: Process?
     private var tickCount = 0
@@ -164,6 +166,7 @@ final class Engine: ObservableObject {
     // MARK: sequenza
     private func load(_ i: Int, start: Double = 0) {
         guard items.indices.contains(i) else { return }
+        restoreFade()
         let it = items[i]
         splitting = false; if start == 0 { splitDone = -1 }
         if it.kind == "pausa" || it.kind == "nero" {   // intervallo (testo e conto alla rovescia) o nero puro: schermo nero per un tempo
@@ -203,6 +206,7 @@ final class Engine: ObservableObject {
     }
     /// Schermo dell'intervallo: lo sfondo scelto in loop (opzioni valide solo per quel file), altrimenti nero.
     private func startBg(_ it: Item) {
+        restoreFade()
         guard !it.bg.isEmpty, FileManager.default.fileExists(atPath: it.bg) else { _ = try? mpv.ipc([["stop"]]); return }
         let file = isImagePath(it.bg) ? (try? Images.prepare(it.bg, cacheDir: home + "/img-cache")) ?? it.bg : it.bg
         let opts = "loop-file=inf,image-display-duration=inf,mute=\(it.bgaudio ? "no" : "yes"),pause=no,aid=\(it.bgaudio ? "auto" : "no"),sid=no"
@@ -223,9 +227,10 @@ final class Engine: ObservableObject {
         mode = "gap"; next = i; sel = i; until = nowT() + secs; label = lab
         if secs <= 0 { load(i) }
     }
-    private func stopAll() { _ = try? mpv.ipc([["stop"]]); mode = "idle"; resume = nil; save() }
+    private func stopAll() { _ = try? mpv.ipc([["stop"]]); restoreFade(); mode = "idle"; resume = nil; save() }
     /// L'elemento i è finito (o saltato): passa al successivo con il nero tra i due.
     private func advance(_ i: Int) {
+        restoreFade()
         if showingImage { _ = try? mpv.ipc([["stop"]]) }   // l'immagine non deve restare sullo schermo se la sequenza si ferma qui
         var n = i + 1
         if n >= items.count {
@@ -369,6 +374,10 @@ final class Engine: ObservableObject {
             if let f = curFilm { remember(f.path, p, abs(val as! Double) < 0.0005 ? nil : val) }
             return
         }
+        if fadeBase != nil && (p == "volume" || p == "brightness") {
+            if p == "volume" { fadeBase?.volume = val as! Double } else { fadeBase?.brightness = val as! Double }
+            prefs[p] = val; return
+        }
         prefs[p] = val; try mpv.ipc([["set_property", p, val]])
     }
     private func removeItem(_ i: Int) {
@@ -420,6 +429,46 @@ final class Engine: ObservableObject {
         defsub = ["file", "none", "forced", "full"].contains(asString(d["defsub"]) ?? "") ? asString(d["defsub"])! : "file"; idx = -1; sel = 0
     }
 
+    // time-pos può già indicare la destinazione mentre mpv sta ancora decodificando il seek.
+    private func stepFrame(back: Bool) throws {
+        guard mode == "playing" else { return }
+        let deadline = nowT() + 0.45
+        while nowT() < deadline {
+            let state = try mpv.get(["seeking"])
+            if asBool(state["seeking"]) != true { break }
+            Thread.sleep(forTimeInterval:0.01)
+        }
+        try mpv.ipc([[back ? "frame-back-step" : "frame-step"]])
+    }
+
+    private var fadeBase: (volume:Double, brightness:Double)?
+    private var fadeID = 0
+    private func restoreFade() {
+        guard let base = fadeBase else { return }
+        fadeID += 1; fadeBase = nil
+        _ = try? mpv.ipc([["set_property","brightness",base.brightness],["set_property","volume",base.volume]])
+    }
+    private func fade() throws {
+        guard mode == "playing" else { return }
+        let current = try mpv.get(["volume","brightness"])
+        guard let volume = asDouble(current["volume"]), let brightness = asDouble(current["brightness"]) else { return }
+        let returning = fadeBase != nil
+        if !returning { fadeBase = (volume,brightness) }
+        guard let base = fadeBase else { return }
+        fadeID += 1
+        let token = fadeID
+        for step in 1...30 {
+            q.asyncAfter(deadline:.now()+Double(step)/20) { [self] in
+                guard token == fadeID else { return }
+                let f = Double(step)/30
+                let v = volume + ((returning ? base.volume : 0)-volume)*f
+                let b = brightness + ((returning ? base.brightness : -100)-brightness)*f
+                _ = try? mpv.ipc([["set_property","volume",v],["set_property","brightness",b]])
+                if step == 30 { if returning { fadeBase = nil }; publish() }
+            }
+        }
+    }
+
     func act(_ d: [String: Any]) throws {
         guard let a = d["a"] as? String else { throw DollyError(tr("comando mancante")) }
         switch a {
@@ -436,8 +485,10 @@ final class Engine: ObservableObject {
         case "resume":
             if let r = resume, let i = asInt(r["idx"]), i < items.count { load(i, start: asDouble(r["pos"]) ?? 0) }
         case "seek": try mpv.ipc([["seek", try num(d, "v"), asString(d["m"]) ?? "absolute"]])
-        case "frame": try mpv.ipc([["frame-step"]])
-        case "frameback": try mpv.ipc([["frame-back-step"]])
+        case "fade": try fade()
+        case "fineSeek": try mpv.ipc([["set_property","pause",true],["seek",try num(d,"v"),"absolute+exact"]])
+        case "frame": try stepFrame(back:false)
+        case "frameback": try stepFrame(back:true)
         case "abloop": try mpv.ipc([["ab-loop"]])
         case "chapter": try mpv.ipc([["set_property", "chapter", Int(try num(d, "v"))]])
         case "aid", "sid", "vid":
@@ -492,7 +543,10 @@ final class Engine: ObservableObject {
             if let v = asDouble(d["secs"]) { items[i].secs = max(items[i].kind == "nero" ? 0.5 : items[i].kind == "immagine" ? 0 : 1, v) }
             if let v = asString(d["bg"]) { items[i].bg = v }
             if let v = asBool(d["bgaudio"]) { items[i].bgaudio = v }
-            if let v = asDouble(d["split"]) { items[i].split = max(0, v) }
+            if let v = asDouble(d["split"]) {
+                items[i].split = max(0, v)
+                if i == idx && mode == "playing" && v > pos { splitDone = -1 }
+            }
             if d.keys.contains("loop") { items[i].loop = max(-1, min(99, Int(asDouble(d["loop"]) ?? 0))) }
             if d.keys.contains("submode") { let m = asString(d["submode"]) ?? ""; items[i].submode = ["file", "none", "forced", "full"].contains(m) ? m : nil
                 if i == idx && mode == "playing" { langPending = true; langTries = 0 } }
@@ -520,7 +574,7 @@ final class Engine: ObservableObject {
     }
 
     // MARK: stato e anteprima
-    func state() -> [String: Any] {
+    func state(local: Bool = false) -> [String: Any] {
         let now = nowT()
         var st: [String: Any] = [
             "ok": true, "name": name, "mode": mode, "idx": idx, "sel": sel, "next": next, "label": label,
@@ -533,6 +587,7 @@ final class Engine: ObservableObject {
             "presets": presets, "lib": videosIn(folder).map { Item(path: $0).title }, "saved": savedLists(),
             "playing": false, "pause": false, "time": 0.0, "dur": 0.0, "audio": [Any](), "sub": [Any](), "video": [Any](), "chapters": [Any](),
             "chapter": NSNull(), "ab": [NSNull(), NSNull()], "props": [String: Any](), "adevs": [Any](), "info": [String: Any]()]
+        if local { st["paths"] = items.map { $0.path }; st["faded"] = fadeBase != nil }
         let extra = ["pause", "time-pos", "duration", "track-list", "chapter-list", "chapter", "ab-loop-a", "ab-loop-b", "video-params", "container-fps", "video-codec",
                      "audio-codec-name", "frame-drop-count", "decoder-frame-drop-count", "path", "audio-device-list"]
         let r: [String: Any]
@@ -545,6 +600,7 @@ final class Engine: ObservableObject {
         }
         let vp = r["video-params"] as? [String: Any] ?? [:]
         let chs = (r["chapter-list"] as? [[String: Any]] ?? []).enumerated().map { (i, c) in ["t": asString(c["title"]) ?? trf("Capitolo %d", i + 1), "s": asDouble(c["time"]) ?? 0] as [String: Any] }
+        if local { st["mediaPath"] = r["path"] }
         st["playing"] = r["path"] != nil; st["pause"] = asBool(r["pause"]) ?? false; st["time"] = asDouble(r["time-pos"]) ?? 0.0; st["dur"] = asDouble(r["duration"]) ?? 0.0
         st["audio"] = tr("audio"); st["sub"] = tr("sub"); st["video"] = tr("video"); st["chapters"] = chs; st["chapter"] = r["chapter"] ?? NSNull()
         st["ab"] = [asDouble(r["ab-loop-a"]) as Any? ?? NSNull(), asDouble(r["ab-loop-b"]) as Any? ?? NSNull()]   // "no" quando non impostato
@@ -556,7 +612,7 @@ final class Engine: ObservableObject {
     }
     private func stateData() -> Data { (try? JSONSerialization.data(withJSONObject: state())) ?? Data("{}".utf8) }
     private func publish() {
-        let data = stateData()
+        guard let data = try? JSONSerialization.data(withJSONObject: state(local: true)) else { return }
         do { let s = try JSONDecoder().decode(Snap.self, from: data); DispatchQueue.main.async { self.snap = s; if self.selection.contains(where: { $0 >= s.items.count }) { self.selection = self.selection.filter { $0 < s.items.count } } } }
         catch { log("stato non leggibile dall'interfaccia:", error) }
     }

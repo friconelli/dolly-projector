@@ -4,18 +4,23 @@ import AVFoundation
 import ScreenCaptureKit
 import CoreMedia
 
-/// Anteprima fluida: cattura la finestra reale di mpv (quella che va sul proiettore) con ScreenCaptureKit e la mostra a ~20 fotogrammi al secondo.
+/// Anteprima fluida: cattura la finestra reale di mpv (quella che va sul proiettore) con ScreenCaptureKit e la mostra fino a 60 fotogrammi al secondo.
 /// Serve il permesso "Registrazione schermo" di macOS; senza permesso (o se la cattura fallisce) l'interfaccia ripiega sull'anteprima a una immagine al secondo del motore.
 final class LivePreview: NSObject, ObservableObject, SCStreamOutput, SCStreamDelegate {
     enum Status: Equatable { case off, starting, live, noPermission, failed }
     @Published var status: Status = .off
+    @Published private(set) var failure = ""
+    @Published private(set) var fps = 0
+    private var frameCount = 0
+    private var lastReport = ProcessInfo.processInfo.systemUptime
     let layer = AVSampleBufferDisplayLayer()
-    private let q = DispatchQueue(label: "dolly.preview")
+    private let q = DispatchQueue(label: "dolly.preview", qos: .userInteractive)
     private var stream: SCStream?
     private var pid: Int32 = 0
     private var wantOn = false
     private var retryAt = Date.distantPast
     private var starting = false
+    private var generation = 0
 
     override init() {
         super.init()
@@ -26,41 +31,57 @@ final class LivePreview: NSObject, ObservableObject, SCStreamOutput, SCStreamDel
     func update(pid newPid: Int, enabled: Bool) {
         wantOn = enabled
         guard enabled, newPid > 0 else { stop(); return }
-        if CGPreflightScreenCaptureAccess() == false { if stream != nil { stop() }; set(.noPermission); return }
+        // Il preflight può essere negativo anche se ScreenCaptureKit riesce ad aprire lo stream.
+        // Dopo un rifiuto esplicito, non ripetere la richiesta a ogni tick.
+        if status == .noPermission && !CGPreflightScreenCaptureAccess() { return }
         if Int32(newPid) != pid { stop(); pid = Int32(newPid) }
         if stream == nil && !starting && Date() >= retryAt { start() }
     }
     func requestPermission() {
-        if !CGRequestScreenCaptureAccess(), let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(u) }
+        if CGRequestScreenCaptureAccess() { retry(); return }
+        if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(u) }
     }
 
+    func retry() {
+        guard wantOn, pid > 0, stream == nil, !starting else { return }
+        start()
+    }
+    private func failed(_ error: Error) {
+        let code = (error as NSError).code
+        failure = "\(error.localizedDescription) (\(code))"
+        retryAt = Date().addingTimeInterval(4)
+        set(code == SCStreamError.userDeclined.rawValue ? .noPermission : .failed)
+    }
     private func set(_ s: Status) { DispatchQueue.main.async { if self.status != s { self.status = s } } }
     private func stop() {
+        generation += 1; retryAt = .distantPast
         let s = stream; stream = nil; pid = 0; starting = false
         if let s = s { Task { try? await s.stopCapture() } }
         layer.flushAndRemoveImage()
         set(wantOn ? .starting : .off)
     }
     private func start() {
-        starting = true; set(.starting)
-        let target = pid
-        Task {
+        starting = true; fps = 0; set(.starting)
+        let target = pid, token = generation
+        Task { @MainActor in
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                let wins = content.windows.filter { $0.owningApplication?.processID == target && $0.frame.width > 40 }
+                guard token == generation else { return }
+                let wins = content.windows.filter { $0.owningApplication?.processID == target && $0.frame.width > 40 && $0.frame.height > 60 }
                 guard let win = wins.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) else { throw DollyError("finestra del player non trovata") }
                 let cfg = SCStreamConfiguration()
                 let w = 960, h = max(2, Int(Double(w) * Double(win.frame.height) / Double(max(1, win.frame.width))) / 2 * 2)
-                cfg.width = w; cfg.height = h; cfg.scalesToFit = true; cfg.showsCursor = false; cfg.queueDepth = 3
-                cfg.minimumFrameInterval = CMTime(value: 1, timescale: 20); cfg.pixelFormat = kCVPixelFormatType_32BGRA
+                cfg.width = w; cfg.height = h; cfg.scalesToFit = true; cfg.showsCursor = false; cfg.queueDepth = 5
+                cfg.minimumFrameInterval = CMTime(value: 1, timescale: 60); cfg.pixelFormat = kCVPixelFormatType_32BGRA
                 let s = SCStream(filter: SCContentFilter(desktopIndependentWindow: win), configuration: cfg, delegate: self)
                 try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
                 try await s.startCapture()
-                if !wantOn || pid != target { try? await s.stopCapture(); starting = false; return }   // nel frattempo è cambiato qualcosa
+                if token != generation { try? await s.stopCapture(); return }   // nel frattempo è cambiato qualcosa
                 stream = s; starting = false; set(.live)
             } catch {
+                guard token == generation else { return }
                 log("anteprima fluida non disponibile:", error)
-                starting = false; retryAt = Date().addingTimeInterval(4); set(.failed)
+                starting = false; failed(error)
             }
         }
     }
@@ -75,17 +96,32 @@ final class LivePreview: NSObject, ObservableObject, SCStreamOutput, SCStreamDel
             CFDictionarySetValue(d, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
         if layer.status == .failed { layer.flush() }
+        guard layer.isReadyForMoreMediaData else { return }
         layer.enqueue(sb)
+        frameCount += 1
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastReport >= 1 {
+            let rate = Int((Double(frameCount) / (now - lastReport)).rounded())
+            frameCount = 0; lastReport = now
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.stream === s, self.fps != rate else { return }
+                self.fps = rate
+            }
+        }
     }
     func stream(_ s: SCStream, didStopWithError error: Error) {
         log("anteprima fluida interrotta:", error)
-        stream = nil; pid = 0; starting = false; retryAt = Date().addingTimeInterval(3); set(.failed)
+        DispatchQueue.main.async { [self] in
+            guard stream === s else { return }
+            stream = nil; layer.flushAndRemoveImage()
+            failed(error)
+        }
     }
 }
 
 /// Vista che mostra il livello video della cattura.
 struct LiveLayerView: NSViewRepresentable {
     let layer: AVSampleBufferDisplayLayer
-    func makeNSView(context: Context) -> NSView { let v = NSView(); v.wantsLayer = true; v.layer = layer; return v }
-    func updateNSView(_ v: NSView, context: Context) { v.layer = layer }
+    func makeNSView(context: Context) -> NSView { let v = NSView(); v.layer = layer; v.wantsLayer = true; return v }
+    func updateNSView(_ v: NSView, context: Context) { if v.layer !== layer { v.layer = layer } }
 }
