@@ -184,12 +184,13 @@ struct RootView: View {
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in refreshLive() }
         .onAppear { refreshLive() }
         .onChange(of: live.status) { _ in refreshLive() }
+        .onChange(of: engine.snap.mode) { _ in refreshLive() }
         .onChange(of: engine.snap.pid) { _ in refreshLive() }
     }
     func refreshLive() {
         plan.refresh(engine.snap,binary:engine.playerBinary)
         let on = UserDefaults.standard.object(forKey: "preview") as? Bool ?? true
-        live.update(pid: engine.snap.pid, enabled: on)
+        live.update(pid: engine.snap.pid, enabled: on && engine.snap.mode != "idle")
         engine.setPreview(on && live.status != .live)   // le immagini a scatti servono solo se la cattura fluida non è attiva
     }
 }
@@ -722,9 +723,9 @@ struct MonitorPanel: View {
     }
     var badge: String { s.mode == "playing" || s.showingImage ? tr("PROIETTORE") : s.mode == "wait" ? tr("INTERVALLO") : tr("NERO") }
     var badgeColor: Color { s.mode == "playing" ? cueRed.opacity(0.9) : Color.white.opacity(0.18) }
-    var note: String { live.status == .noPermission ? tr("anteprima a scatti (manca il permesso)") : tr("anteprima a scatti") }
+    var note: String { live.status == .noPermission ? tr("Anteprima base · 1 fps") : tr("anteprima a scatti") }
     var permissionHint: some View {
-        Button { live.requestPermission() } label: { Label(tr("Consenti l'anteprima fluida"), systemImage: "play.rectangle.on.rectangle") }.buttonStyle(.borderedProminent).controlSize(.small)
+        Button { live.requestPermission() } label: { Label(tr("Attiva anteprima fluida"), systemImage: "play.rectangle.on.rectangle") }.buttonStyle(.borderedProminent).controlSize(.small)
             .help(tr("Dolly Projector mostra la finestra del proiettore con la Registrazione schermo di macOS. Consenti Dolly Projector in Impostazioni → Privacy e sicurezza → Registrazione schermo e riapri l'app."))
     }
     var timecode: some View {

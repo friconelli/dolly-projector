@@ -113,16 +113,17 @@ struct MixerAlert {
     let high: Bool
     let seconds: Int
 
-    static func next(_ peaks: [AudioPeak], now: Double, speed: Double, high: Double, low: Double) -> MixerAlert? {
+    static func next(_ peaks: [AudioPeak], now: Double, speed: Double, high: Double, low: Double, showHigh: Bool, showLow: Bool, lead: Int) -> MixerAlert? {
         let rate = max(0.01, speed)
-        let limit = now + 10 * rate
+        let limit = now + Double(lead) * rate
         func alert(_ high: Bool, _ time: Double) -> MixerAlert {
             MixerAlert(high: high, seconds: max(0, Int(ceil((time - now) / rate))))
         }
         // Un picco imminente ha precedenza su qualsiasi suggerimento di alzare.
-        if let peak = peaks.first(where: { $0.time >= now - 0.4 && $0.time <= limit && $0.db >= high }) {
+        if showHigh, let peak = peaks.first(where: { $0.time >= now - 0.4 && $0.time <= limit && $0.db >= high }) {
             return alert(true, peak.time)
         }
+        guard showLow else { return nil }
         var start: Double?
         var last = -1.0
         for p in peaks where p.time >= now - 3 && p.time <= limit + 3 {
@@ -143,7 +144,32 @@ struct AudioOverview: View {
     let binary: String
     @ObservedObject var reader: PeakReader
     @AppStorage("audioSpan") private var span = 30
+    @AppStorage("showMixerAlerts") private var alerts = true
+    @AppStorage("showHighAlerts") private var showHigh = true
+    @AppStorage("showLowAlerts") private var showLow = true
+    @AppStorage("mixerAlertLead") private var lead = 10
     @State private var options = false
+
+    private var enabled: Binding<Bool> {
+        Binding(get: { alerts && (showHigh || showLow) }, set: { value in
+            if value && !showHigh && !showLow { showHigh = true; showLow = true }
+            alerts = value
+        })
+    }
+
+    private var alertControls: some View {
+        VStack(alignment:.leading, spacing:12) {
+            Toggle(tr("Mostra suggerimenti audio"), isOn:enabled).toggleStyle(.switch)
+            Group {
+                Toggle(tr("Avvisi volume alto"),isOn:$showHigh)
+                Toggle(tr("Avvisi volume basso"),isOn:$showLow)
+                Text(tr("Anticipo avvisi"))
+                Picker(tr("Anticipo avvisi"), selection:$lead) {
+                    ForEach([5,10,15,30],id:\.self) { Text("\($0) s").tag($0) }
+                }.labelsHidden().pickerStyle(.segmented)
+            }.disabled(!alerts)
+        }
+    }
     private var film: PeakWindow? {
         guard let w = window, snapshot.dur > 0 else { return nil }
         return PeakWindow(path:w.path,track:w.track,start:0,duration:snapshot.dur)
@@ -172,12 +198,22 @@ struct AudioOverview: View {
         return VStack(spacing: 5) {
             HStack {
                 Label(tr("Audio sorgente"), systemImage: "waveform")
+                Button { enabled.wrappedValue.toggle() } label: {
+                    Image(systemName:enabled.wrappedValue ? "bell.fill" : "bell.slash")
+                        .foregroundStyle(enabled.wrappedValue ? Color.accentColor : .secondary)
+                        .frame(width:22,height:20)
+                }.buttonStyle(.plain)
+                .help(enabled.wrappedValue ? tr("Nascondi suggerimenti audio") : tr("Mostra suggerimenti audio"))
+                .accessibilityLabel(enabled.wrappedValue ? tr("Nascondi suggerimenti audio") : tr("Mostra suggerimenti audio"))
                 Button("\(span) s · ⚙") { options.toggle() }.controlSize(.small).popover(isPresented:$options) {
                     VStack(alignment:.leading,spacing:12) {
                         Picker(tr("Vista"),selection:$span) { ForEach([30,60,120],id:\.self) { Text("\($0) s").tag($0) } }.pickerStyle(.segmented)
+                        Divider()
+                        alertControls
+                        Divider()
                         Stepper("↑  \(Int(reader.high)) dBFS",value:$reader.high,in: -18...0,step:1)
                         Stepper("↓  \(Int(reader.low)) dBFS",value:$reader.low,in: -55...(-20),step:1)
-                    }.padding().frame(width:290)
+                    }.padding().frame(width:315)
                 }.onChange(of:reader.high) { UserDefaults.standard.set($0,forKey:"alertHigh") }
                 .onChange(of:reader.low) { UserDefaults.standard.set($0,forKey:"alertLow") }
                 Spacer()
@@ -213,13 +249,13 @@ struct AudioOverview: View {
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
         .overlay(alignment: .top) {
-            if window != nil, !snapshot.pause, !snapshot.b("mute"), snapshot.faded != true,
-               let warning = MixerAlert.next(reader.peaks, now: now, speed: snapshot.d("speed", 1), high:reader.high, low:reader.low) {
+            if enabled.wrappedValue, window != nil, !snapshot.pause, !snapshot.b("mute"), snapshot.faded != true,
+               let warning = MixerAlert.next(reader.peaks, now: now, speed: snapshot.d("speed", 1), high:reader.high, low:reader.low, showHigh:showHigh, showLow:showLow, lead:lead) {
                 HStack(spacing: 10) {
                     Image(systemName: warning.high ? "speaker.wave.3.fill" : "speaker.wave.1.fill")
                     Text(warning.high ? tr("Picco alto · Valuta di abbassare") : tr("Audio basso · Valuta di alzare"))
                     let event = now + Double(warning.seconds)*snapshot.d("speed",1)
-                    let run = visible.drop(while: { $0.time < event-1 }).drop(while: { warning.high ? $0.db < reader.high : $0.db > reader.low || $0.db <= -60 }).prefix(while: { warning.high ? $0.db >= reader.high : $0.db <= reader.low && $0.db > -60 })
+                    let run = reader.peaks.drop(while: { $0.time < event-1 }).drop(while: { warning.high ? $0.db < reader.high : $0.db > reader.low || $0.db <= -60 }).prefix(while: { warning.high ? $0.db >= reader.high : $0.db <= reader.low && $0.db > -60 })
                     if run.count > 1 { Text(String(format:"≈ %.1f s",Double(run.count)*0.1/snapshot.d("speed",1))) }
                     Text(warning.seconds == 0 ? tr("Ora") : trf("tra %d s", warning.seconds))
                         .monospacedDigit().padding(.horizontal, 7).padding(.vertical, 3)
